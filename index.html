@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Solana SafeCheck — a plain-English token check before you swap on Solana.">
+  <title>Solana SafeCheck — Plain-English Token Check Before You Swap</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">🛡️</span>
+      <div>
+        <h1>Solana SafeCheck</h1>
+        <p>Plain-English check before you swap</p>
+      </div>
+    </div>
+    <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle dark mode">🌙</button>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h2>Check any Solana token in plain English</h2>
+      <p>Paste a token address or pick one below. You'll get a simple safety read you can actually understand — no crypto jargon.</p>
+    </section>
+
+    <section class="card main-check" aria-label="Token address check">
+      <label for="addressInput">Paste a Solana token address</label>
+      <div class="input-row">
+        <input id="addressInput" type="text" autocomplete="off" spellcheck="false"
+          placeholder="e.g. So11111111111111111111111111111111111111112" aria-describedby="inputHint">
+        <button id="checkBtn" class="btn-primary" type="button">Check this token</button>
+      </div>
+      <p id="inputHint" class="hint">or pick one of the examples below</p>
+      <div class="chip-row" role="group" aria-label="Example tokens">
+        <button class="chip" type="button" data-example="SOL">SOL</button>
+        <button class="chip" type="button" data-example="JUP">JUP</button>
+        <button class="chip" type="button" data-example="BONK">BONK</button>
+        <button class="chip chip-trending" type="button" id="trendingBtn">🔥 Trending Solana pool</button>
+      </div>
+      <div id="statusArea" class="status-area" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card wallet-card" aria-label="Wallet">
+      <h3>Your Solana wallet</h3>
+      <p>Connect a wallet, or paste any public address below, to see its tokens and check them.</p>
+      <button id="connectBtn" class="btn-secondary" type="button">Connect Solana Wallet (Phantom / Solflare)</button>
+      <div class="manual-wallet-row">
+        <input id="manualWalletInput" type="text" autocomplete="off" spellcheck="false"
+          placeholder="e.g. So11111111111111111111111111111111111111112"
+          aria-label="Public Solana wallet address to inspect">
+        <button id="inspectWalletBtn" class="btn-secondary small" type="button">Inspect Wallet</button>
+      </div>
+      <p class="hint small manual-wallet-hint">No wallet installed? Paste any public wallet address &mdash; for example the wrapped SOL mint, a well-known public address: <code>So11111111111111111111111111111111111111112</code></p>
+      <div id="walletArea" class="hidden wallet-area" aria-live="polite">
+        <div class="wallet-info">
+          <div>
+            <div class="wallet-label">Wallet</div>
+            <div id="walletAddress" class="wallet-address"></div>
+          </div>
+          <div>
+            <div class="wallet-label">SOL balance</div>
+            <div id="walletBalance" class="wallet-balance"></div>
+          </div>
+        </div>
+        <div class="holdings-label">Your tokens — tap one to check it:</div>
+        <div id="holdingsList" class="holdings-list"></div>
+        <button id="clearWalletBtn" class="btn-text small" type="button">Disconnect (clear this card)</button>
+      </div>
+      <details class="settings" id="settingsDetails">
+        <summary>Settings</summary>
+        <div class="settings-body">
+          <label for="apiKeyInput">Optional API key (advanced)</label>
+          <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false"
+            placeholder="Leave blank if you don't have one">
+          <p class="hint small">The app works fully without a key (free tier). If you do have one, it is stored only in this browser and sent only to GeckoTerminal. The header it uses is the documented CoinGecko one — check the GeckoTerminal docs if you need a different header for a paid plan.</p>
+          <div class="settings-actions">
+            <button id="saveKeyBtn" class="btn-secondary small" type="button">Save key</button>
+            <button id="clearKeyBtn" class="btn-text small" type="button">Clear key</button>
+          </div>
+          <p id="keyStatus" class="hint small" aria-live="polite"></p>
+        </div>
+      </details>
+    </section>
+
+    <section id="resultSection" class="hidden" aria-live="polite"></section>
+  </main>
+
+  <footer class="footer">
+    <p>Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko API</a> (via GeckoTerminal).</p>
+    <p class="small">Solana SafeCheck gives a readable safety overview. It is not financial advice and does not guarantee any token is safe. Always do your own research.</p>
+  </footer>
+
+  <noscript><div class="noscript">Solana SafeCheck needs JavaScript to run — please enable it and reload.</div></noscript>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
