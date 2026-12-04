@@ -65,6 +65,13 @@
     return isFinite(n) ? n : null;
   }
 
+  function formatPrice(n) {
+    if (n === null || !isFinite(n)) return null;
+    if (n >= 1) return formatUSD(n);
+    if (n >= 0.01) return '$' + n.toFixed(4);
+    return '$' + n.toPrecision(2);
+  }
+
   function formatUSD(n) {
     var num = toNumber(n);
     if (num == null) return '—';
@@ -167,8 +174,7 @@
   function initTheme() {
     var stored = null;
     try { stored = localStorage.getItem(STORAGE_KEY_THEME); } catch (e) {}
-    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    applyTheme(stored === 'light' || stored === 'dark' ? stored : (prefersDark ? 'dark' : 'light'));
+    applyTheme(stored === 'light' || stored === 'dark' ? stored : 'dark');
   }
 
   themeToggle.addEventListener('click', function () {
@@ -312,8 +318,8 @@
     var red = cards.filter(function (c) { return c.verdict === 'high'; }).length;
     var amber = cards.filter(function (c) { return c.verdict === 'caution'; }).length;
     if (red >= 2) return { verdict: 'high', title: 'High Risk', icon: '🛑', text: 'This token shows several red flags. Do not casually buy it — treat it with extreme caution or skip it.' };
-    if (red === 1 || amber >= 2) return { verdict: 'caution', title: 'Caution', icon: '⚠️', text: 'Some things look shaky. You can read the cards below, keep your size small, and do your own research.' };
-    return { verdict: 'safe', title: 'Looks Fine', icon: '✅', text: 'The basics look reasonable: liquidity, age, pressure and stability are all on the good side. That is not a guarantee — always double-check.' };
+    if (red === 1 || amber >= 2) return { verdict: 'caution', title: 'Proceed with Caution', icon: '⚠️', text: 'Some things look shaky. You can read the cards below, keep your size small, and do your own research.' };
+    return { verdict: 'safe', title: 'Safe to Swap', icon: '✅', text: 'The basics look reasonable: liquidity, age, pressure and stability are all on the good side. That is not a guarantee — always double-check.' };
   }
 
   /* ---------- Address validation & rendering helpers ---------- */
@@ -379,10 +385,17 @@
     titleWrap.className = 'result-title';
     var name = document.createElement('h2');
     name.textContent = tokenName + ' (' + tokenSymbol + ')';
+    titleWrap.appendChild(name);
+    var price = toNumber(tokenAttrs.price_usd);
+    if (price !== null && isFinite(price)) {
+      var priceEl = document.createElement('div');
+      priceEl.className = 'result-price';
+      priceEl.textContent = formatPrice(price);
+      titleWrap.appendChild(priceEl);
+    }
     var sub = document.createElement('p');
     sub.className = 'result-sub';
     sub.textContent = 'Pool on ' + dex + ' · volume $' + formatNum(volume) + ' (24h)';
-    titleWrap.appendChild(name);
     titleWrap.appendChild(sub);
     head.appendChild(titleWrap);
 
@@ -398,8 +411,11 @@
     text.className = 'verdict-text';
     text.textContent = overall.text;
     verdict.appendChild(icon);
-    verdict.appendChild(title);
-    verdict.appendChild(text);
+    var bodyWrap = document.createElement('div');
+    bodyWrap.className = 'verdict-body';
+    bodyWrap.appendChild(title);
+    bodyWrap.appendChild(text);
+    verdict.appendChild(bodyWrap);
     head.appendChild(verdict);
     card.appendChild(head);
 
