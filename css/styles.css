@@ -602,10 +602,13 @@ body {
 .holding strong { font-size: 0.92rem; font-weight: 700; }
 .holding span { font-size: 0.78rem; color: var(--muted); text-align: right; }
 
-.manual-wallet-hint { margin: 18px 0 6px; font-size: 0.72rem; color: var(--muted); }
+.manual-wallet-block { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--border); }
+
+.manual-wallet-hint { margin: 0 0 8px; font-size: 0.76rem; color: var(--muted); }
 .manual-wallet-hint code { font-family: ui-monospace, Menlo, monospace; background: var(--card-soft); border: 1px solid var(--border); padding: 1px 5px; border-radius: 5px; font-size: 0.72rem; }
 
 .manual-wallet-row { display: flex; gap: 8px; }
+.manual-wallet-row .btn-secondary { flex: none; white-space: nowrap; padding: 10px 14px; }
 
 .manual-wallet-row input {
   flex: 1;
@@ -776,6 +779,7 @@ body {
 .safety-card.safe { border-left: 3px solid var(--green); }
 .safety-card.caution { border-left: 3px solid var(--amber); }
 .safety-card.high { border-left: 3px solid var(--red); }
+.safety-card.unknown { border-left: 3px solid var(--muted); }
 
 .safety-card-head {
   display: flex;
@@ -803,6 +807,7 @@ body {
 .safety-card:nth-child(2) .name::before { content: "⏳"; background: rgba(124, 92, 246, 0.16); color: var(--icon-violet); border: 1px solid rgba(124, 92, 246, 0.35); }
 .safety-card:nth-child(3) .name::before { content: "⚖️"; background: rgba(217, 119, 6, 0.16); color: var(--icon-amber); border: 1px solid rgba(217, 119, 6, 0.35); }
 .safety-card:nth-child(4) .name::before { content: "📉"; background: rgba(241, 80, 95, 0.16); color: var(--icon-rose); border: 1px solid rgba(241, 80, 95, 0.35); }
+.safety-card:nth-child(5) .name::before { content: "🔐"; background: rgba(147, 161, 179, 0.16); color: var(--muted); border: 1px solid var(--border-strong); }
 
 .safety-pill {
   flex: none;
@@ -817,6 +822,7 @@ body {
 .safety-pill.safe { background: var(--green-bg); color: var(--green-text); border: 1px solid var(--green-border); }
 .safety-pill.caution { background: var(--amber-bg); color: var(--amber-text); border: 1px solid var(--amber-border); }
 .safety-pill.high { background: var(--red-bg); color: var(--red-text); border: 1px solid var(--red-border); }
+.safety-pill.unknown { background: var(--card); color: var(--muted); border: 1px solid var(--border-strong); }
 
 .body { margin: 0; font-size: 0.86rem; line-height: 1.5; color: var(--text); }
 
@@ -841,6 +847,74 @@ body {
 .fact .k { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
 .fact .v { font-size: 0.95rem; font-weight: 700; letter-spacing: -0.01em; word-break: break-word; }
+
+/* ---------- next step / consumer action ---------- */
+.next-step {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--card-soft);
+}
+
+.next-step.safe { border-color: var(--green-border); background: var(--green-bg); }
+.next-step.warn { border-color: var(--amber-border); background: var(--amber-bg); }
+
+.next-step-label {
+  margin: 0 0 8px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+.next-step-warning {
+  margin: 0 0 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--amber-text);
+  line-height: 1.4;
+}
+
+.action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 13px 18px;
+  border-radius: 14px;
+  font-weight: 800;
+  font-size: 0.92rem;
+  text-align: center;
+  text-decoration: none;
+  transition: transform 0.12s ease, filter 0.2s ease, border-color 0.2s ease;
+}
+
+.action-btn.primary {
+  background: var(--accent-grad);
+  color: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(51, 144, 236, 0.35);
+}
+
+.action-btn.primary:hover { filter: brightness(1.08); }
+.action-btn.primary:active { transform: scale(0.97); }
+
+.action-btn.secondary {
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+}
+
+.action-btn.secondary:hover { border-color: var(--accent); }
+.action-btn.secondary:active { transform: scale(0.97); }
+
+.next-step-caption {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
 
 .attribution-line { margin: 14px 0 0; text-align: center; font-size: 0.72rem; color: var(--muted); }
 .attribution-line a, .footer a { color: var(--accent-strong); text-decoration: none; font-weight: 600; }

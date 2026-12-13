@@ -15,12 +15,26 @@
 
   /* ---------- Configuration ---------- */
   var GECKO_BASE = 'https://api.geckoterminal.com/api/v2';
-  var SOLANA_RPC = 'https://api.mainnet-beta.solana.com';
+  // Public Solana RPC endpoints, tried in order. The first one is the most
+  // browser-friendly; api.mainnet-beta.solana.com is kept as a last resort.
+  var SOLANA_RPC_ENDPOINTS = [
+    'https://solana-rpc.publicnode.com',
+    'https://rpc.ankr.com/solana',
+    'https://solana.drpc.org',
+    'https://api.mainnet-beta.solana.com'
+  ];
   var TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'; // SPL Token program
   var ATTRIBUTION_URL = 'https://www.coingecko.com/en/api';
   var STORAGE_KEY_KEY = 'solanaSafeCheckApiKey';
   var STORAGE_KEY_THEME = 'solanaSafeCheckTheme';
   var FETCH_TIMEOUT_MS = 20000;
+  var RPC_TIMEOUT_MS = 3500;
+  var HOLDINGS_TIMEOUT_MS = 6000; // never leave the wallet token loader spinning
+  var CACHE_TTL_MS = 60000; // keep API/RPC responses for 60s to stay inside free-tier limits
+
+  /* In-memory response cache: Map<cacheKey, { expires, promise }>.
+     Cached by token address (and mint address for the RPC check). */
+  var responseCache = new Map();
 
   var EXAMPLE_TOKENS = {
     SOL: 'So11111111111111111111111111111111111111112',
@@ -155,6 +169,21 @@
     });
   }
 
+  function withTimeout(promise, ms, message) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error(message || 'Request timed out'));
+      }, ms);
+      promise.then(function (value) {
+        clearTimeout(timer);
+        resolve(value);
+      }, function (err) {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
   function apiErrorMessage(status, body) {
     if (status === 404) return 'That token was not found on Solana. Check the address and try again.';
     if (status === 429) return 'Too many requests — GeckoTerminal is rate-limiting us. Wait a little while, then try again.';
@@ -235,6 +264,76 @@
     });
   }
 
+  function cachedRequest(cacheKey, requestFn) {
+    var now = Date.now();
+    var hit = responseCache.get(cacheKey);
+    if (hit && hit.expires > now) return hit.promise;
+    var entry = { expires: now + CACHE_TTL_MS, promise: null };
+    entry.promise = requestFn().catch(function (err) {
+      // Do not keep failed responses around; a retry should hit the network again.
+      if (responseCache.get(cacheKey) === entry) responseCache.delete(cacheKey);
+      throw err;
+    });
+    responseCache.set(cacheKey, entry);
+    return entry.promise;
+  }
+
+  /* ---------- Solana RPC: resilient multi-endpoint caller ---------- */
+  async function solanaRpcCall(method, params) {
+    var lastErr = null;
+    for (var i = 0; i < SOLANA_RPC_ENDPOINTS.length; i++) {
+      var endpoint = SOLANA_RPC_ENDPOINTS[i];
+      try {
+        var response = await fetchWithTimeout(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeout: RPC_TIMEOUT_MS,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: method,
+            params: params
+          })
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        var data = await response.json();
+        if (!data || data.error) {
+          throw new Error(data && data.error && data.error.message ? data.error.message : 'RPC returned an error');
+        }
+        if (!Object.prototype.hasOwnProperty.call(data, 'result')) {
+          throw new Error('RPC response has no result');
+        }
+        return data.result;
+      } catch (err) {
+        lastErr = err;
+        // Try the next endpoint; only the last failure is surfaced to the caller.
+      }
+    }
+    throw lastErr || new Error('All Solana RPC endpoints failed');
+  }
+
+  /* ---------- Solana RPC: mint & freeze authority ---------- */
+  function fetchMintPermissions(address) {
+    var cacheKey = 'mint-authority:' + address;
+    return cachedRequest(cacheKey, function () {
+      return solanaRpcCall('getAccountInfo', [address, { encoding: 'jsonParsed' }]).then(function (result) {
+        var value = result && result.value;
+        var info = value && value.data && value.data.parsed && value.data.parsed.info;
+        if (!info || !('mintAuthority' in info) || !('freezeAuthority' in info)) {
+          throw new Error('Mint account data is not available');
+        }
+        return {
+          available: true,
+          mintAuthority: info.mintAuthority || null,
+          freezeAuthority: info.freezeAuthority || null
+        };
+      }).catch(function () {
+        // RPC outage or rate limit: report it, but never fail the whole token check.
+        return { available: false, mintAuthority: null, freezeAuthority: null };
+      });
+    });
+  }
+
   function tokenAddressFromData(data) {
     if (!data) return null;
     if (data.id) {
@@ -247,22 +346,50 @@
   function findTopPool(tokenData, poolsData) {
     var pools = (poolsData && poolsData.data) || [];
     if (!pools.length) return null;
-    var best = null;
-    var bestReserve = -1;
-    pools.forEach(function (p) {
-      var reserve = toNumber(p.attributes && p.attributes.reserve_in_usd);
+
+    // Build a comparable list. A "main" pool should be liquid AND actively traded:
+    // picking the absolute-largest reserve can grab a brand-new pool with almost
+    // no real activity, which used to make SOL look risky.
+    var candidates = pools.map(function (p) {
+      var attrs = p.attributes || {};
       var rel = p.relationships || {};
-      var dexId = rel.dex && rel.dex.data && rel.dex.data.id;
-      if (reserve != null && reserve > bestReserve) {
-        bestReserve = reserve;
-        best = {
-          id: p.id,
-          dex: dexId || null,
-          attributes: p.attributes || {}
-        };
-      }
+      var tx = attrs.transactions && attrs.transactions.h24 || {};
+      var buys = toNumber(tx.buys) || 0;
+      var sells = toNumber(tx.sells) || 0;
+      return {
+        id: p.id,
+        dex: (rel.dex && rel.dex.data && rel.dex.data.id) || null,
+        attributes: attrs,
+        reserve: toNumber(attrs.reserve_in_usd),
+        volume: toNumber(attrs.volume_usd && attrs.volume_usd.h24) || 0,
+        txCount: buys + sells
+      };
+    }).filter(function (p) { return p.reserve != null; });
+
+    if (!candidates.length) return null;
+
+    // Prefer pools with meaningful liquidity; fall back to all pools for tiny tokens.
+    var liquid = candidates.filter(function (p) { return p.reserve >= 50000; });
+    var poolSet = liquid.length ? liquid : candidates;
+
+    // Drop suspicious "huge reserve, almost no trades" outliers when we have
+    // enough alternatives. This catches pools whose reserve figure is misleading.
+    var reserves = poolSet.map(function (p) { return p.reserve; }).sort(function (a, b) { return a - b; });
+    var median = reserves[Math.floor(reserves.length / 2)];
+    var sane = poolSet.filter(function (p) {
+      var anomaly = p.reserve > Math.max(median * 8, 1000000) && p.txCount < 100;
+      return !anomaly;
     });
-    return best;
+    if (sane.length) poolSet = sane;
+
+    // Use 24h trading volume as the primary signal (real usage), then liquidity.
+    poolSet.sort(function (a, b) {
+      if (b.volume !== a.volume) return b.volume - a.volume;
+      return b.reserve - a.reserve;
+    });
+
+    var best = poolSet[0];
+    return { id: best.id, dex: best.dex, attributes: best.attributes };
   }
 
   /* ---------- Safety evaluation (plain English) ---------- */
@@ -299,9 +426,10 @@
     if (buys == null && sells == null) return { verdict: 'caution', headline: 'Buy/sell pressure unknown', body: 'No 24-hour buy/sell data was returned by the API for this pool.', line: 'Not available' };
     var sellCount = sells == null ? 0 : sells;
     var buyCount = buys == null ? 0 : buys;
-    if (buyCount >= sellCount && buyCount > 0) return { verdict: 'safe', headline: 'More buys than sells', body: 'Buyers outnumber sellers over the last 24 hours — the crowd is leaning bullish right now.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
-    if (sellCount >= buyCount * 1.5 && buyCount > 0) return { verdict: 'high', headline: 'Selling pressure is heavy', body: 'Sellers outnumber buyers by a wide margin. This looks like a token people are dumping right now.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
-    return { verdict: 'caution', headline: 'Sellers slightly ahead', body: 'Sellers outnumber buyers, but not by a large margin. The crowd is cautious — keep your size small.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
+    if (buyCount === 0 && sellCount === 0) return { verdict: 'caution', headline: 'No trades in 24h', body: 'Nobody traded this pool in the last 24 hours, so we cannot read the crowd.', line: '0 buys vs 0 sells in the last 24h.' };
+    if (sellCount >= buyCount * 1.5 && sellCount > 0) return { verdict: 'high', headline: 'Selling pressure is heavy', body: 'Sellers outnumber buyers by a wide margin. This looks like a token people are dumping right now.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
+    if (buyCount >= sellCount * 1.5 && buyCount > 0) return { verdict: 'safe', headline: 'More buys than sells', body: 'Buyers clearly outnumber sellers over the last 24 hours — the crowd is leaning bullish right now.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
+    return { verdict: 'safe', headline: 'Buyers and sellers are balanced', body: 'Neither side dominates the last 24 hours. That is normal for a healthy, actively traded pool.', line: formatNum(buyCount) + ' buys vs ' + formatNum(sellCount) + ' sells in the last 24h.' };
   }
 
   function evaluateStability(pool) {
@@ -314,12 +442,37 @@
     return { verdict: 'high', headline: 'Sharp price jump', body: 'The price swings hard in the last 24 hours. A token this volatile is the kind that can fall fast when a whale sells.', line: formatPercent(change) + ' in the last 24h.' };
   }
 
+  function evaluatePermissions(permissions) {
+    if (!permissions || !permissions.available) {
+      return {
+        verdict: 'unknown',
+        headline: 'RPC check unavailable',
+        body: 'The public Solana RPC did not answer, so we could not read the mint and freeze authorities. This is not counted against the token.',
+        line: 'Mint authority: unknown · Freeze authority: unknown'
+      };
+    }
+    var mintOn = !!permissions.mintAuthority;
+    var freezeOn = !!permissions.freezeAuthority;
+    var line = 'Mint authority: ' + (mintOn ? shortAddress(permissions.mintAuthority) + ' (enabled)' : 'disabled') +
+      ' · Freeze authority: ' + (freezeOn ? shortAddress(permissions.freezeAuthority) + ' (enabled)' : 'disabled') + '.';
+    if (!mintOn && !freezeOn) {
+      return { verdict: 'safe', headline: 'Supply is fixed & tokens cannot be frozen', body: 'Both mint and freeze authorities are disabled, so no one can print more tokens or freeze your wallet balance.', line: line };
+    }
+    if (mintOn && freezeOn) {
+      return { verdict: 'high', headline: 'Mint and freeze authorities are both enabled', body: 'The issuer can mint more supply and freeze holders at any time. That is a serious centralization risk.', line: line };
+    }
+    if (mintOn) {
+      return { verdict: 'caution', headline: 'Mint authority is still enabled', body: 'The issuer can create more tokens, which can dilute holders. Freeze authority is disabled.', line: line };
+    }
+    return { verdict: 'caution', headline: 'Freeze authority is still enabled', body: 'The issuer can freeze your token account, so you may be unable to sell. Mint authority is disabled.', line: line };
+  }
+
   function evaluateVerdict(cards) {
     var red = cards.filter(function (c) { return c.verdict === 'high'; }).length;
     var amber = cards.filter(function (c) { return c.verdict === 'caution'; }).length;
     if (red >= 2) return { verdict: 'high', title: 'High Risk', icon: '🛑', text: 'This token shows several red flags. Do not casually buy it — treat it with extreme caution or skip it.' };
     if (red === 1 || amber >= 2) return { verdict: 'caution', title: 'Proceed with Caution', icon: '⚠️', text: 'Some things look shaky. You can read the cards below, keep your size small, and do your own research.' };
-    return { verdict: 'safe', title: 'Safe to Swap', icon: '✅', text: 'The basics look reasonable: liquidity, age, pressure and stability are all on the good side. That is not a guarantee — always double-check.' };
+    return { verdict: 'safe', title: 'Safe to Swap', icon: '✅', text: 'The basics look reasonable: no major red flags across liquidity, age, trading and token permissions. That is not a guarantee — always double-check.' };
   }
 
   /* ---------- Address validation & rendering helpers ---------- */
@@ -328,7 +481,10 @@
   }
 
   function pillText(verdict) {
-    return verdict === 'safe' ? 'Looks fine' : (verdict === 'caution' ? 'Be careful' : 'High risk');
+    if (verdict === 'safe') return 'Looks fine';
+    if (verdict === 'caution') return 'Be careful';
+    if (verdict === 'unknown') return 'Unavailable';
+    return 'High risk';
   }
 
   function renderCardHTML(card) {
@@ -360,6 +516,44 @@
     return div;
   }
 
+  function renderNextStep(card, overall, mint) {
+    if (!mint) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'next-step ' + (overall.verdict === 'safe' ? 'safe' : 'warn');
+
+    var label = document.createElement('p');
+    label.className = 'next-step-label';
+    label.textContent = 'Next step';
+    wrap.appendChild(label);
+
+    if (overall.verdict === 'safe') {
+      var swap = document.createElement('a');
+      swap.className = 'action-btn primary';
+      swap.href = 'https://jup.ag/swap/SOL-' + mint;
+      swap.target = '_blank';
+      swap.rel = 'noopener noreferrer';
+      swap.textContent = 'Proceed to Swap on Jupiter →';
+      wrap.appendChild(swap);
+      var caption = document.createElement('p');
+      caption.className = 'next-step-caption';
+      caption.textContent = 'Always double-check slippage and amount in your wallet.';
+      wrap.appendChild(caption);
+    } else {
+      var warning = document.createElement('p');
+      warning.className = 'next-step-warning';
+      warning.textContent = 'Pause before swapping — verify contract & liquidity first.';
+      wrap.appendChild(warning);
+      var inspect = document.createElement('a');
+      inspect.className = 'action-btn secondary';
+      inspect.href = 'https://solscan.io/token/' + mint;
+      inspect.target = '_blank';
+      inspect.rel = 'noopener noreferrer';
+      inspect.textContent = 'Inspect on Solscan ↗';
+      wrap.appendChild(inspect);
+    }
+    card.appendChild(wrap);
+  }
+
   function renderResult(opts) {
     var token = opts.token || {};
     var tokenAttrs = token.attributes || {};
@@ -367,6 +561,7 @@
     var poolAttrs = (pool && pool.attributes) || {};
     var cards = opts.cards;
     var overall = opts.overall;
+    var mint = opts.mint || tokenAddressFromData(token) || '';
     var tokenName = tokenAttrs.name || 'Unknown token';
     var tokenSymbol = tokenAttrs.symbol || '?';
     var dex = pool && pool.dex ? pool.dex : 'unknown DEX';
@@ -442,6 +637,8 @@
     });
     card.appendChild(facts);
 
+    renderNextStep(card, overall, mint);
+
     var attr = document.createElement('p');
     attr.className = 'attribution-line';
     attr.innerHTML = 'Data provided by <a href="' + ATTRIBUTION_URL + '" target="_blank" rel="noopener noreferrer">CoinGecko API</a> (via GeckoTerminal).';
@@ -451,12 +648,13 @@
   }
 
   /* ---------- Main check flow ---------- */
-  function cardsFromPool(pool) {
+  function cardsFromPool(pool, permissions) {
     return [
       Object.assign({ name: 'Liquidity', dex: pool && pool.dex }, evaluateLiquidity(pool)),
       Object.assign({ name: 'Pool Age', dex: pool && pool.dex }, evaluateAge(pool)),
       Object.assign({ name: 'Buy vs Sell Pressure (24h)', dex: pool && pool.dex }, evaluatePressure(pool)),
-      Object.assign({ name: 'Price Stability (24h)', dex: pool && pool.dex }, evaluateStability(pool))
+      Object.assign({ name: 'Price Stability (24h)', dex: pool && pool.dex }, evaluateStability(pool)),
+      Object.assign({ name: 'Token Permissions (Mint & Freeze)' }, evaluatePermissions(permissions))
     ];
   }
 
@@ -475,14 +673,22 @@
       return;
     }
 
-    showSpinner('Looking up the token on GeckoTerminal…');
+    showSpinner('Looking up the token on GeckoTerminal and checking its mint permissions…');
     var encoded = encodeURIComponent(addr);
-    var tokenReq = geckoRequest('/networks/solana/tokens/' + encoded);
-    var poolsReq = geckoRequest('/networks/solana/tokens/' + encoded + '/pools');
+    // Responses are cached for 60s per token address, so repeated clicks and
+    // retries do not burn through the free-tier rate limit.
+    var tokenReq = cachedRequest('token:' + addr, function () {
+      return geckoRequest('/networks/solana/tokens/' + encoded);
+    });
+    var poolsReq = cachedRequest('pools:' + addr, function () {
+      return geckoRequest('/networks/solana/tokens/' + encoded + '/pools');
+    });
+    var permissionsReq = fetchMintPermissions(addr);
 
-    Promise.all([tokenReq, poolsReq]).then(function (results) {
+    Promise.all([tokenReq, poolsReq, permissionsReq]).then(function (results) {
       var tokenData = results[0];
       var poolsData = results[1];
+      var permissions = results[2];
       if (!tokenData || !tokenData.data) {
         showStatus('error', 'Token not found. It may have no Solana pool, or the address is wrong.');
         return;
@@ -492,9 +698,9 @@
         showStatus('error', 'Found the token, but no pools were returned for it. Try a different address or a bigger pool token.');
         return;
       }
-      var cards = cardsFromPool(pool);
+      var cards = cardsFromPool(pool, permissions);
       var overall = evaluateVerdict(cards);
-      renderResult({ token: tokenData.data, pool: pool, cards: cards, overall: overall });
+      renderResult({ token: tokenData.data, pool: pool, cards: cards, overall: overall, mint: addr });
       clearStatus();
     }).catch(function (err) {
       var msg = err && err.message ? err.message : 'Could not reach GeckoTerminal. Check your connection and try again.';
@@ -541,9 +747,8 @@
   }
 
   async function fetchWalletBalance(addr) {
-    var resp = await fetchWithTimeout(SOLANA_RPC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getBalance', params: [addr] }) });
-    var data = await resp.json();
-    if (data && data.result && typeof data.result.value === 'number') return data.result.value;
+    var result = await solanaRpcCall('getBalance', [addr]);
+    if (result && typeof result.value === 'number') return result.value;
     throw new Error('No balance returned');
   }
 
@@ -594,7 +799,7 @@
     if (!items || !items.length) {
       var msg = document.createElement('p');
       msg.className = 'hint small';
-      msg.textContent = 'Token list unavailable right now — paste a token address above to check it.';
+      msg.textContent = 'No SPL tokens found or public RPC rate-limited — you can still paste any token address above';
       holdingsList.appendChild(msg);
       return;
     }
@@ -614,16 +819,14 @@
   }
 
   async function loadWalletHoldings(addr) {
-    holdingsList.innerHTML = '<p class="hint small">Loading your tokens…</p>';
-    var headers = { 'Content-Type': 'application/json' };
-    var body = JSON.stringify({
-      jsonrpc: '2.0', id: 1, method: 'getTokenAccountsByOwner',
-      params: [addr, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed' }]
-    });
+    holdingsList.innerHTML = '<p class="hint small">Loading your tokens...</p>';
     try {
-      var resp = await fetchWithTimeout(SOLANA_RPC, { method: 'POST', headers: headers, body: body });
-      var data = await resp.json();
-      var accounts = data && data.result && data.result.value;
+      var result = await withTimeout(
+        solanaRpcCall('getTokenAccountsByOwner', [addr, { programId: TOKEN_PROGRAM }, { encoding: 'jsonParsed' }]),
+        HOLDINGS_TIMEOUT_MS,
+        'Wallet token request timed out'
+      );
+      var accounts = result && result.value;
       if (!accounts || !accounts.length) {
         renderHoldings([]);
         return;
@@ -662,12 +865,14 @@
   saveKeyBtn.addEventListener('click', function () {
     var v = apiKeyInput.value.trim();
     setStoredApiKey(v);
+    responseCache.clear();
     refreshKeyStatus();
   });
 
   clearKeyBtn.addEventListener('click', function () {
     apiKeyInput.value = '';
     setStoredApiKey('');
+    responseCache.clear();
     refreshKeyStatus();
   });
 

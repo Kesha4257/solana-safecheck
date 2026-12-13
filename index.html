@@ -28,7 +28,7 @@
     <main class="container">
       <section class="hero">
         <h2>Check any Solana token</h2>
-        <p>Paste a token address — or pick one below — and get a plain-English read on whether it&apos;s safe to swap.</p>
+        <p>Paste a token address or pick one below to get a plain-English read on whether it&apos;s safe to swap.</p>
       </section>
 
       <section class="card main-check" aria-label="Token check">
@@ -47,6 +47,8 @@
         </div>
       </section>
 
+      <section id="resultSection" class="hidden" aria-live="polite"></section>
+
       <section class="status-area" id="statusArea" aria-live="polite"></section>
 
       <section class="card wallet-card" aria-label="Wallet">
@@ -54,6 +56,13 @@
         <p>Connect a Solana wallet to see your SOL balance and the tokens you hold — then check any of them with one tap.</p>
         <button id="connectBtn" class="btn-primary" type="button">Connect a Solana wallet</button>
         <p class="hint small">Your wallet never signs anything here — only public reads (balance, token list).</p>
+        <div class="manual-wallet-block">
+          <p class="manual-wallet-hint">No wallet installed? Paste any public wallet address and tap <strong>Inspect Wallet</strong> — no Phantom needed.</p>
+          <div class="manual-wallet-row">
+            <input id="manualWalletInput" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Paste a public wallet address" aria-label="Wallet address to inspect">
+            <button id="inspectWalletBtn" class="btn-secondary" type="button">Inspect Wallet</button>
+          </div>
+        </div>
         <div id="walletArea" class="wallet-area hidden">
           <div class="wallet-info">
             <div>
@@ -65,11 +74,6 @@
           </div>
           <p class="holdings-label">Your holdings</p>
           <div id="holdingsList" class="holdings-list"></div>
-          <p class="manual-wallet-hint">Prefer to enter a different wallet? Press <code>Enter</code> to check.</p>
-          <div class="manual-wallet-row">
-            <input id="manualWalletInput" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Paste a wallet address" aria-label="Wallet address to inspect">
-            <button id="inspectWalletBtn" class="btn-secondary" type="button">Inspect</button>
-          </div>
         </div>
       </section>
 
@@ -88,8 +92,6 @@
           </div>
         </details>
       </section>
-
-      <section id="resultSection" class="hidden" aria-live="polite"></section>
     </main>
 
     <footer class="footer">
